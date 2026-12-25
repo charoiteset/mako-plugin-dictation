@@ -110,7 +110,7 @@ In Mako, under Settings > Plugins > Dictation:
 
 - **Speech engine**: one of the three above.
 - **Shortcut**: Shift+Command+Space, Control+Option+D, Control+Shift+Space, or off.
-- **Model**: which model rewrites your words. Auto uses Sonnet.
+- **Model**: which model rewrites your words. Empty uses the agent Mako starts with. Or type the name of any model you have in Mako.
 - **Groq API key**: only for Groq. The command **Dictation: check the Groq key** tells you if it works.
 
 ## Install
@@ -130,7 +130,7 @@ Update and remove it in Mako, under Settings > Plugins. Its helper follows by it
 
 ## Good to know
 
-- Needs a Mac with macOS 13 or later, Mako 0.32.3 or later, and [Node](https://nodejs.org). The styles that rewrite also need [Claude Code](https://claude.com/claude-code), signed in.
+- Needs a Mac with macOS 13 or later, Mako 0.32.3 or later, and [Node](https://nodejs.org). The styles that rewrite also need an agent that works in Mako, signed in, such as Claude Code or Codex.
 - macOS asks for the microphone the first time you record. The first time your words are ready, it asks for Accessibility, which lets Dictation type them into the message. Without that it copies your words, and you press Command+V.
 - A recording is deleted once it's written down. The words aren't kept.
 - What you said is sent to the model you picked, on your own account, only when a style rewrites it.

@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { askModel, picked } from "./models.mjs";
+import { askModel, modelNamed } from "./models.mjs";
 
 const run = promisify(execFile);
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -151,7 +151,7 @@ Always:
 
 async function rewrite(said) {
   const how = style === "signature" && signature || prompt(style);
-  const model = picked(SETTINGS, "model", { agent: "claude", id: "sonnet", efforts: ["low"] });
+  const model = await modelNamed("model", { agent: "claude", id: "sonnet", efforts: ["low"] });
   const text = (await askModel(model, RULES.replace("{style}", () => how), `<dictation>\n${said}\n</dictation>`, 90000)).trim();
   if (!text) throw new Error("the answer was empty");
   return text;

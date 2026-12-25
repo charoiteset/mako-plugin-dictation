@@ -17,7 +17,7 @@ if [ "$1" = remove ]; then
 fi
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 missing=""
-for program in node claude; do command -v "$program" >/dev/null || missing="$missing $program"; done
+for program in node ; do command -v "$program" >/dev/null || missing="$missing $program"; done
 case "$missing" in *node*) echo "Node is missing. Get it from https://nodejs.org, then run this again."; exit 1;; esac
 mkdir -p "$data/files/global/in" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
 # Mako's own command, which this plugin's helper asks Mako with. The app doesn't come with it, so it's fetched from Mako's release and checked.
@@ -58,7 +58,7 @@ plutil -insert Label -string "$label" "$agent"
 plutil -insert ProgramArguments -json '["/bin/sh", "-c"]' "$agent"
 for word in "$start" mako "$here/server.mjs" "$label" "$log"; do plutil -insert ProgramArguments -string "$word" -append "$agent"; done
 places=""
-for program in node claude; do found=$(command -v "$program") && places="$places$(dirname "$found"):"; done
+for program in node  claude codex; do found=$(command -v "$program") && places="$places$(dirname "$found"):"; done
 plutil -insert EnvironmentVariables -dictionary "$agent"
 plutil -insert EnvironmentVariables.PATH -string "$places$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$agent"
 plutil -insert StandardOutPath -string "$log" "$agent"
