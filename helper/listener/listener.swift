@@ -1,0 +1,454 @@
+// The part of Dictation that has to be a Mac app: the microphone icon over Mako's message box, recording, the shortcut, and pasting.
+// server.mjs opens it and they talk over a local socket, a line of JSON at a time. It quits when the socket closes.
+//   Dictation <socket> [recording.wav]   With a recording it "hears" that instead of the microphone, shows nothing and pastes nothing, for the tests.
+import AVFoundation
+import AppKit
+import Carbon.HIToolbox
+import Speech
+
+let MAKO = ["com.ironpark.mako", "mako"]
+let arguments = CommandLine.arguments.filter { !$0.hasPrefix("-psn") }
+let testing = arguments.count > 2
+
+/// Mako in front, whatever its build calls itself. A second Mako with a folder of its own doesn't count.
+func makoInFront() -> Bool {
+    guard let app = NSWorkspace.shared.frontmostApplication, app.executableURL?.lastPathComponent == "mako-gui" || MAKO.contains(app.bundleIdentifier ?? "") else { return false }
+    if checked?.pid != app.processIdentifier { checked = (app.processIdentifier, isOurs(app.processIdentifier, socket: arguments.count > 1 ? arguments[1] : "")) }
+    return checked!.ours
+}
+var checked: (pid: pid_t, ours: Bool)?
+
+/// Whether that Mako keeps its things in the folder our socket is in: <folder>/plugin-data/dictation/s.
+func isOurs(_ pid: pid_t, socket: String) -> Bool {
+    let environment = environmentOf(pid)
+    guard let folder = environment["MAKO_HOME"] ?? environment["HOME"].map({ $0 + "/Library/Application Support/mako" }) else { return true } // macOS didn't say
+    let real = { (path: String) in URL(fileURLWithPath: path).resolvingSymlinksInPath().path }
+    return real((socket as NSString).deletingLastPathComponent).hasPrefix(real(folder) + "/")
+}
+
+func environmentOf(_ pid: pid_t) -> [String: String] {
+    var name = [CTL_KERN, KERN_PROCARGS2, pid], size = 0
+    guard sysctl(&name, 3, nil, &size, nil, 0) == 0, size > 4 else { return [:] }
+    var bytes = [UInt8](repeating: 0, count: size)
+    guard sysctl(&name, 3, &bytes, &size, nil, 0) == 0 else { return [:] }
+    // How many arguments, the program, the arguments, and then the environment.
+    let count = Int(bytes.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) })
+    let words = bytes[4..<size].split(separator: 0).map { String(decoding: $0, as: UTF8.self) }.dropFirst(1 + count)
+    return Dictionary(words.compactMap { word in word.firstIndex(of: "=").map { (String(word[..<$0]), String(word[word.index(after: $0)...])) } }, uniquingKeysWith: { first, _ in first })
+}
+
+// MARK: - The socket
+
+final class Line {
+    private let handle: FileHandle
+    private var rest = Data()
+    init?(_ path: String, hear: @escaping ([String: Any]) -> Void) {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        guard path.utf8.count < MemoryLayout.size(ofValue: address.sun_path) else { return nil }
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path.utf8) }
+        let size = socklen_t(MemoryLayout<sockaddr_un>.size)
+        guard withUnsafePointer(to: &address, { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, size) } }) == 0 else { return nil }
+        signal(SIGPIPE, SIG_IGN)
+        handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        handle.readabilityHandler = { [weak self] handle in
+            let more = handle.availableData
+            DispatchQueue.main.async {
+                guard let self, !more.isEmpty else { return NSApp.terminate(nil) }
+                self.rest.append(more)
+                while let end = self.rest.firstIndex(of: 10) {
+                    let line = self.rest[self.rest.startIndex ..< end]
+                    self.rest = Data(self.rest[(end + 1)...])
+                    if let said = try? JSONSerialization.jsonObject(with: line) as? [String: Any] { hear(said) }
+                }
+            }
+        }
+    }
+    func say(_ what: [String: Any]) {
+        guard var data = try? JSONSerialization.data(withJSONObject: what) else { return }
+        data.append(10)
+        try? handle.write(contentsOf: data)
+    }
+}
+
+// MARK: - The icon
+
+/// The microphone. While you talk it's a thin line that follows your voice, and it can say a few words when something needs you.
+final class Icon: NSView {
+    enum Look: Equatable { case microphone, voice, words(String) }
+    var look = Look.microphone { didSet { needsDisplay = true } }
+    var level = 0.0
+    var pressed: () -> Void = {}, moved: (NSPoint) -> Void = { _ in }, menuFor: () -> NSMenu = { NSMenu() }
+    private var shown = 0.0, phase = 0.0, over = false, from: NSPoint?, dragged = false
+    static let font = NSFont.systemFont(ofSize: 13)
+
+    var wanted: NSSize {
+        switch look {
+        case .microphone: NSSize(width: 28, height: 28)
+        case .voice: NSSize(width: 150, height: 28)
+        case .words(let words): NSSize(width: ceil((words as NSString).size(withAttributes: [.font: Icon.font]).width) + 28, height: 28)
+        }
+    }
+    func step() {
+        guard look == .voice else { return }
+        shown += (level - shown) * 0.18
+        phase += 0.09
+        needsDisplay = true
+    }
+    override func draw(_ dirty: NSRect) {
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        if look != .microphone || over { // the icon alone has no frame
+            (dark ? NSColor(white: 0.17, alpha: 0.98) : NSColor(white: 0.95, alpha: 0.98)).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+        }
+        switch look {
+        case .microphone:
+            let size = NSImage.SymbolConfiguration(pointSize: 14, weight: .regular).applying(.init(paletteColors: [dark ? NSColor(white: 0.68, alpha: 1) : NSColor(white: 0.4, alpha: 1)]))
+            guard let image = NSImage(systemSymbolName: "mic", accessibilityDescription: "Dictate")?.withSymbolConfiguration(size) else { return }
+            image.draw(in: NSRect(x: bounds.midX - image.size.width / 2, y: bounds.midY - image.size.height / 2, width: image.size.width, height: image.size.height))
+        case .words(let words):
+            let how: [NSAttributedString.Key: Any] = [.font: Icon.font, .foregroundColor: NSColor.labelColor], size = (words as NSString).size(withAttributes: how)
+            (words as NSString).draw(at: NSPoint(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2), withAttributes: how)
+        case .voice:
+            let line = NSBezierPath(), left = 12.0, width = bounds.width - 24
+            for i in 0 ... 120 {
+                let at = Double(i) / 120, edge = sin(.pi * at)
+                let wave = sin(at * 11 - phase) * 0.7 + sin(at * 19 - phase * 1.4) * 0.3
+                let point = NSPoint(x: left + at * width, y: bounds.midY + wave * edge * (0.5 + shown * bounds.height * 0.36))
+                if i == 0 { line.move(to: point) } else { line.line(to: point) }
+            }
+            line.lineWidth = 1.5
+            NSColor.secondaryLabelColor.setStroke()
+            line.stroke()
+        }
+    }
+    override func updateTrackingAreas() {
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways], owner: self))
+    }
+    override func mouseEntered(with _: NSEvent) { over = true; needsDisplay = true }
+    override func mouseExited(with _: NSEvent) { over = false; needsDisplay = true }
+    override func acceptsFirstMouse(for _: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) { from = event.locationInWindow; dragged = false }
+    override func mouseDragged(with _: NSEvent) {
+        guard let from, let window else { return }
+        let mouse = NSEvent.mouseLocation, to = NSPoint(x: mouse.x - from.x, y: mouse.y - from.y)
+        if !dragged, hypot(to.x - window.frame.minX, to.y - window.frame.minY) < 4 { return }
+        dragged = true
+        window.setFrameOrigin(to)
+    }
+    override func mouseUp(with _: NSEvent) {
+        if dragged, let window { moved(window.frame.origin) } else { pressed() }
+        from = nil
+    }
+    var dragging: Bool { from != nil }
+    override func menu(for _: NSEvent) -> NSMenu? { menuFor() }
+}
+
+/// Keeps the icon on Mako's window, and only while Mako is in front. It never takes the keyboard.
+final class Spot {
+    let icon = Icon(frame: NSRect(x: 0, y: 0, width: 28, height: 28))
+    var level: () -> Double = { 0 }
+    private var back: DispatchWorkItem?
+    private lazy var panel: NSPanel = {
+        let panel = NSPanel(contentRect: icon.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        panel.level = .floating
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.hidesOnDeactivate = false
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        panel.contentView = icon
+        return panel
+    }()
+
+    init() {
+        guard !testing else { return }
+        icon.moved = { [weak self] origin in
+            guard let self, let window = Spot.mako() else { return }
+            UserDefaults.standard.set([window.maxX - origin.x - self.panel.frame.width, origin.y - window.minY], forKey: "place")
+        }
+        let timer = Timer(timeInterval: 1 / 30, repeats: true) { [weak self] _ in self?.follow() }
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    /// Mako's front window, in the coordinates AppKit uses. macOS tells where windows are without asking the user.
+    static func mako() -> NSRect? {
+        guard makoInFront(), let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, let first = NSScreen.screens.first,
+              let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
+        for window in all where window[kCGWindowOwnerPID as String] as? pid_t == pid && window[kCGWindowLayer as String] as? Int == 0 {
+            guard let bounds = window[kCGWindowBounds as String] as? NSDictionary, let rect = CGRect(dictionaryRepresentation: bounds), rect.width > 400, rect.height > 300 else { continue }
+            return NSRect(x: rect.minX, y: first.frame.maxY - rect.maxY, width: rect.width, height: rect.height)
+        }
+        return nil
+    }
+    private var beat = 0, window: NSRect?
+    var chat = false, look: () -> Void = {} // whether a chat is open in Mako, and asking for that
+    private func follow() {
+        beat += 1
+        if beat % 36 == 0 { look() }
+        if beat % 6 == 0 || panel.isVisible == false && beat % 3 == 0 { window = Spot.mako() }
+        guard let window, chat || icon.look != .microphone else { if panel.isVisible { panel.orderOut(nil) }; return }
+        icon.level = level()
+        icon.step()
+        if icon.dragging { return }
+        // Kept from the right and the bottom, where the message box is, and it grows to the left.
+        let kept = UserDefaults.standard.array(forKey: "place") as? [Double] ?? [64, 24], size = icon.wanted
+        let x = min(max(window.maxX - kept[0] - size.width, window.minX + 4), window.maxX - size.width - 4), y = min(max(window.minY + kept[1], window.minY + 4), window.maxY - size.height - 4)
+        let frame = NSRect(origin: NSPoint(x: x, y: y), size: size)
+        if panel.frame != frame { panel.setFrame(frame, display: true) }
+        if !panel.isVisible { panel.orderFrontRegardless() }
+    }
+    func show(_ look: Icon.Look, for seconds: Double? = nil) {
+        back?.cancel()
+        icon.look = look
+        guard let seconds else { return }
+        let later = DispatchWorkItem { [weak self] in self?.icon.look = .microphone }
+        back = later
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: later)
+    }
+}
+
+// MARK: - The shortcut
+
+final class Keys {
+    static let shortcuts: [String: (UInt32, Int)] = [
+        "Shift+Command+Space": (UInt32(kVK_Space), shiftKey | cmdKey),
+        "Control+Option+D": (UInt32(kVK_ANSI_D), controlKey | optionKey),
+        "Control+Shift+Space": (UInt32(kVK_Space), controlKey | shiftKey),
+    ]
+    private var refs: [UInt32: EventHotKeyRef] = [:]
+    var pressed: (UInt32, Bool) -> Void = { _, _ in }
+
+    init() {
+        var kinds = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
+                     EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))]
+        InstallEventHandler(GetApplicationEventTarget(), { _, event, me in
+            var id = EventHotKeyID()
+            GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
+            Unmanaged<Keys>.fromOpaque(me!).takeUnretainedValue().pressed(id.id, GetEventKind(event) == UInt32(kEventHotKeyPressed))
+            return noErr
+        }, 2, &kinds, Unmanaged.passUnretained(self).toOpaque(), nil)
+    }
+    /// The keys are only taken while they're needed, so they do what they always did everywhere else.
+    func hold(_ id: UInt32, _ key: (UInt32, Int)?) {
+        if let ref = refs.removeValue(forKey: id) { UnregisterEventHotKey(ref) }
+        guard let key else { return }
+        var ref: EventHotKeyRef?
+        if RegisterEventHotKey(key.0, UInt32(key.1), EventHotKeyID(signature: 0x4D4B_4454, id: id), GetApplicationEventTarget(), 0, &ref) == noErr { refs[id] = ref }
+    }
+}
+
+// MARK: - Dictation
+
+final class Dictation: NSObject, NSApplicationDelegate {
+    enum Phase { case idle, asking, recording, writing }
+    let spot = Spot(), keys = Keys()
+    var line: Line!
+    var phase = Phase.idle, recorder: AVAudioRecorder?, shortcut: String?, pressedAt = Date.distantPast, limit: Timer?, style = "as-spoken", whisper = ""
+
+    func applicationDidFinishLaunching(_: Notification) {
+        guard arguments.count > 1, let line = Line(arguments[1], hear: { [weak self] in self?.told($0) }) else { return NSApp.terminate(nil) }
+        self.line = line
+        keys.pressed = { [weak self] id, down in self?.key(id, down) }
+        for name in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.didDeactivateApplicationNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.look(); self?.takeKeys() }
+        }
+        spot.look = { [weak self] in self?.look() }
+        clicks = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp) { [weak self] _ in DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self?.look() } }
+        spot.icon.pressed = { [weak self] in self?.press() }
+        spot.icon.menuFor = { [weak self] in self?.menu() ?? NSMenu() }
+        spot.level = { [weak self] in
+            guard let recorder = self?.recorder else { return 0 }
+            recorder.updateMeters()
+            return max(0, min(1, (Double(recorder.averagePower(forChannel: 0)) + 50) / 42))
+        }
+        line.say(["at": "open"])
+    }
+
+    // A right click on the icon.
+    static let styles = [("As spoken", "as-spoken"), ("Engineering", "engineering"), ("Debug", "debug"), ("Signature", "signature")]
+    func menu() -> NSMenu {
+        let menu = NSMenu()
+        func add(_ title: String, _ action: Selector, _ value: String = "", on: Bool = false) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.representedObject = value
+            item.state = on ? .on : .off
+            menu.addItem(item)
+        }
+        for (title, id) in Dictation.styles { add(title, #selector(pick), id, on: id == style) }
+        if whisper == "missing" || !AXIsProcessTrusted() { menu.addItem(.separator()) }
+        if whisper == "missing" { add("Download Whisper (1.6 GB)", #selector(download)) }
+        if !AXIsProcessTrusted() { add("Let it type into the message", #selector(allowPaste)) }
+        return menu
+    }
+    @objc func pick(_ item: NSMenuItem) { line.say(["at": "style", "style": item.representedObject as? String ?? ""]) }
+    @objc func download() { line.say(["at": "download"]) }
+    @objc func allowPaste() { _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary) }
+
+    func press() { phase == .recording ? stop() : phase == .idle ? start() : () }
+
+    // Only Mako knows which page is open, and the helper asks it.
+    private var clicks: Any?
+    func look() {
+        guard !testing, makoInFront(), let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return }
+        line.say(["at": "look", "pid": Int(pid)])
+    }
+
+    func takeKeys() {
+        keys.hold(1, makoInFront() && (spot.chat || phase != .idle) ? shortcut.flatMap { Keys.shortcuts[$0] } : nil)
+        keys.hold(2, makoInFront() && phase == .recording ? (UInt32(kVK_Escape), 0) : nil)
+    }
+
+    /// Hold to talk, or press once to start and once more to stop.
+    func key(_ id: UInt32, _ down: Bool) {
+        if id == 2 { if down { cancel() }; return }
+        if down {
+            pressedAt = phase == .idle ? Date() : .distantFuture; press()
+        } else if phase == .recording, Date().timeIntervalSince(pressedAt) > 0.6 { stop() }
+    }
+
+    func told(_ said: [String: Any]) {
+        let text = said["text"] as? String ?? ""
+        switch said["do"] as? String {
+        case "keys": shortcut = said["shortcut"] as? String; takeKeys()
+        case "state": style = said["style"] as? String ?? style; whisper = said["whisper"] as? String ?? ""
+        case "page": spot.chat = said["chat"] as? Bool ?? true; takeKeys()
+        case "press": press()
+        case "cancel": cancel()
+        case "hear": hear(URL(fileURLWithPath: said["file"] as? String ?? ""))
+        case "write": phase = .idle; write(text, note: said["note"] as? String ?? "")
+        case "say": if phase != .recording { phase = .idle; spot.show(.words(text), for: 6) }
+        default: break
+        }
+    }
+
+    func start() {
+        phase = .asking
+        if testing { return begin() }
+        AVCaptureDevice.requestAccess(for: .audio) { allowed in
+            DispatchQueue.main.async {
+                allowed ? self.begin() : self.failed("Allow the microphone in System Settings, Privacy & Security")
+            }
+        }
+    }
+
+    func begin() {
+        guard phase == .asking else { return } // stopped before macOS had an answer
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("dictation-\(UUID().uuidString).wav")
+        if testing {
+            try? FileManager.default.copyItem(at: URL(fileURLWithPath: arguments[2]), to: file)
+            fake = file
+        } else {
+            let sound: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16000, AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false]
+            guard let recorder = try? AVAudioRecorder(url: file, settings: sound), recorder.prepareToRecord() else { return failed("The microphone doesn't work") }
+            recorder.isMeteringEnabled = true
+            guard recorder.record() else { return failed("The microphone doesn't work") }
+            self.recorder = recorder
+        }
+        phase = .recording
+        takeKeys()
+        limit = Timer.scheduledTimer(withTimeInterval: 600, repeats: false) { [weak self] _ in self?.stop() }
+        spot.show(.voice)
+        line.say(["at": "recording"])
+    }
+    var fake: URL?
+
+    func stop() {
+        if phase == .asking { phase = .idle; return line.say(["at": "idle"]) }
+        guard phase == .recording, let file = recorder?.url ?? fake else { return }
+        let seconds = recorder?.currentTime ?? 1
+        end()
+        guard seconds > 0.3 else { try? FileManager.default.removeItem(at: file); phase = .idle; spot.show(.microphone); return line.say(["at": "idle"]) }
+        phase = .writing
+        spot.show(.words("Writing"))
+        line.say(["at": "recorded", "file": file.path])
+    }
+    func cancel() {
+        guard phase == .recording else { return }
+        if let file = recorder?.url ?? fake { end(); try? FileManager.default.removeItem(at: file) }
+        phase = .idle
+        spot.show(.microphone)
+        line.say(["at": "idle"])
+    }
+    private func end() {
+        recorder?.stop()
+        recorder = nil
+        fake = nil
+        limit?.invalidate()
+        keys.hold(2, nil)
+    }
+    func failed(_ why: String) {
+        phase = .idle
+        spot.show(.words(why), for: 6)
+        line.say(["at": "failed", "error": why])
+    }
+
+    /// Puts the words where the cursor is in Mako. Without permission to paste, they're on the clipboard.
+    func write(_ text: String, note: String) {
+        let board = NSPasteboard.general
+        guard AXIsProcessTrusted(), makoInFront(), !testing else {
+            if !testing {
+                board.clearContents()
+                board.setString(text, forType: .string)
+            }
+            spot.show(.words(note.isEmpty ? "Copied. Press ⌘V" : "Copied, press ⌘V. \(note)"), for: note.isEmpty ? 4 : 7)
+            return line.say(["at": "copied"])
+        }
+        let before = (board.pasteboardItems ?? []).map { item in item.types.compactMap { type in item.data(forType: type).map { (type, $0) } } }
+        board.clearContents()
+        board.setString(text, forType: .string)
+        let mine = board.changeCount
+        for down in [true, false] {
+            let event = CGEvent(keyboardEventSource: CGEventSource(stateID: .privateState), virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: down)
+            event?.flags = .maskCommand
+            event?.post(tap: .cghidEventTap)
+        }
+        note.isEmpty ? spot.show(.microphone) : spot.show(.words(note), for: 6)
+        line.say(["at": "pasted"])
+        // Give back what was copied before, unless something else was copied since.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            guard board.changeCount == mine else { return }
+            board.clearContents()
+            board.writeObjects(before.map { kinds in
+                let item = NSPasteboardItem()
+                for (type, data) in kinds { item.setData(data, forType: type) }
+                return item
+            })
+        }
+    }
+
+    /// macOS before 26 only has the older recognizer. It's used on this Mac or not at all.
+    func hear(_ file: URL) {
+        SFSpeechRecognizer.requestAuthorization { allowed in
+            DispatchQueue.main.async {
+                func no(_ why: String) { self.line.say(["at": "heard", "error": why]) }
+                guard allowed == .authorized else { return no("Allow Dictation in System Settings, Privacy & Security, Speech Recognition.") }
+                guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
+                    return no("This macOS can't write your language without sending your voice to Apple. Choose Whisper in Dictation's settings.")
+                }
+                let request = SFSpeechURLRecognitionRequest(url: file)
+                request.requiresOnDeviceRecognition = true
+                request.shouldReportPartialResults = false
+                request.addsPunctuation = true
+                var answered = false
+                recognizer.recognitionTask(with: request) { result, error in
+                    guard !answered, result?.isFinal == true || error != nil else { return }
+                    answered = true
+                    DispatchQueue.main.async {
+                        if let result { self.line.say(["at": "heard", "text": result.bestTranscription.formattedString]) } else { no(error!.localizedDescription) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+let dictation = Dictation()
+app.delegate = dictation
+app.run()

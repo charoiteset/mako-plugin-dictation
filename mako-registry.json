@@ -1,0 +1,24 @@
+{
+  "format": "mako-registry/1",
+  "name": "Dictation for Mako",
+  "plugins": [
+    {
+      "id": "dictation",
+      "name": "Dictation",
+      "description": "Say your message instead of typing it, as spoken or as a clear prompt",
+      "homepage": "https://github.com/charoiteset/mako-plugin-dictation",
+      "publisher": "charoiteset",
+      "key": "ed25519:CC7KsAV1dbTl7gUB0rfO9Tf4jHPgqggnMQYkd6qdlcs",
+      "versions": [
+        {
+          "version": "1.5.0",
+          "api": 2,
+          "url": "https://github.com/charoiteset/mako-plugin-dictation/releases/download/v1.5.0/dictation-1.5.0.makoplugin",
+          "sha256": "cdd7ed3d4a8d51d4cc4723032e47b18cd30a3587974918fda0cd3e67c5804fa9",
+          "size": 672980,
+          "permissions": []
+        }
+      ]
+    }
+  ]
+}

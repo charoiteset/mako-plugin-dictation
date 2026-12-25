@@ -1,0 +1,21 @@
+id = "dictation"
+version = "1.5.0"
+publisher = "charoiteset"
+api = 2
+entry = "main.js"
+permissions = []
+
+[[contributes.command]]
+id = "set-up"
+title = "Set up Dictation"
+
+[[contributes.command]]
+id = "groq-key"
+title = "Dictation: check the Groq key"
+
+[contributes.settings]
+shortcut = { type = "select", label = "Shortcut", description = "Works while Mako is in front. Hold it to talk, or press it once to start and once to stop. Escape cancels.", default = "Shift+Command+Space", options = ["Shift+Command+Space", "Control+Option+D", "Control+Shift+Space", "Off"] }
+engine = { type = "select", label = "Speech engine", description = "Built in is free, with nothing to install. Whisper is better for mixing languages, but you download it first. Groq needs a key, and sends your voice online.", default = "Built in", options = ["Built in", "Whisper", "Groq"] }
+groq_key = { type = "secret", label = "Groq API key", description = "Only for Groq. Get one at console.groq.com/keys." }
+signature = { type = "string", label = "Signature", description = "How you want your own style written, such as: short and friendly, no greeting." }
+model = { type = "select", label = "Model", description = "Rewrites what you said in the style you picked. Bigger models take longer. As spoken uses none.", default = "Auto (Sonnet)", options = ["Auto (Sonnet)", "Haiku", "Sonnet", "Opus", "Fable"] }
