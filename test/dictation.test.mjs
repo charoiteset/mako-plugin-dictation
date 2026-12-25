@@ -102,7 +102,7 @@ describe("dictation", { concurrency: 4 }, () => {
     assert.deepEqual(await h.record(), { do: "write", text: "Rewritten.", note: "" });
     assert.match(h.read("asked"), /<dictation>\nPlease add a dark mode switch/i);
     assert.match(h.read("how"), /--model sonnet .*--tools  .*You edit dictated speech/s);
-    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(h.data, "kept.json"), "utf8")), { style: "engineering" });
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(h.data, "kept.json"), "utf8")), { style: "engineering", signature: "" });
   });
   test("a rewrite that fails leaves what was said", async () => {
     const h = await start({ claude: "echo no >&2; exit 1" });
@@ -111,9 +111,13 @@ describe("dictation", { concurrency: 4 }, () => {
     assert.match(text, /dark mode/i);
     assert.match(note, /Rewriting failed/);
   });
-  test("your own style comes from the settings", async () => {
-    const h = await start({ settings: { signature: "Like a pirate. $& stays." } });
+  test("your signature is written in its box, and kept when you pick another style", async () => {
+    const h = await start();
+    h.say({ at: "style", style: "signature", signature: "Like a pirate. $& stays." });
+    await until(() => h.told.at(-1).signature);
+    await h.pick("debug");
     await h.pick("signature");
+    assert.equal(h.told.at(-1).signature, "Like a pirate. $& stays.");
     await h.record();
     assert.match(h.read("how"), /Like a pirate\. \$& stays\./);
   });
@@ -131,12 +135,15 @@ describe("dictation", { concurrency: 4 }, () => {
     assert.match(note, /Groq failed/);
     for (const f of fs.readdirSync(h.data, { recursive: true })) if (/json$/.test(f)) assert.doesNotMatch(fs.readFileSync(path.join(h.data, f), "utf8"), /gsk_test/);
   });
-  test("Whisper is offered when it's missing", async () => {
-    const h = await start({ settings: { engine: "Whisper" } });
-    assert.equal(h.told.find((t) => t.do === "state").whisper, "missing");
-    assert.match((await h.record()).text, /download Whisper/);
-    h.say({ at: "download" });
+  test("choosing Whisper downloads it, and macOS writes until it's here", async () => {
+    const h = await start();
+    h.set({ engine: "Whisper" });
     await until(() => h.told.some((t) => t.do === "say" && /brew\.sh/.test(t.text)));
+    fs.copyFileSync(path.join(speech, "said.wav"), path.join(h.home, "w.wav"));
+    h.say({ at: "recorded", file: path.join(h.home, "w.wav") });
+    const { text, note } = await until(() => h.told.find((t) => t.do === "write"), 40);
+    assert.match(text, /dark mode/i);
+    assert.match(note, /Whisper isn't ready/);
   });
   test("the shortcut follows the settings, and turning the plugin off closes the app", async () => {
     const h = await start();

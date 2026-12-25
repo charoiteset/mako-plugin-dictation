@@ -17,8 +17,8 @@ While you talk it turns into a thin line that follows your voice. Then it says W
 - **Click it** to start, and again to stop.
 - **Or use the shortcut**, Shift+Command+Space. Hold it, talk and let go, or press it once to start and again to stop.
 - **Escape** cancels, and nothing is written.
-- **Drag it** to where you want it on Mako's window. It stays there.
-- **Right-click it** for its menu: the four styles, with a tick on the one in use, plus **Download Whisper** and **Let it type into the message** while those still need doing.
+- **Drag it** to move it. It starts in the message box's row of buttons, further left while Mako's right panel is closed, and stays where you put it.
+- **Right-click it** to pick one of the four styles. The one in use has a tick.
 
 If it can't type into the message, it says "Copied. Press ⌘V" and you paste the words yourself. When it does type them, it gives back whatever you had copied before.
 
@@ -26,7 +26,7 @@ If it can't type into the message, it says "Copied. Press ⌘V" and you paste th
 
 Pick one by right-clicking the microphone. The examples are real answers, from Sonnet.
 
-![The microphone's menu: As spoken, Engineering with a tick, Debug, Signature, and Let it type into the message](images/menu.jpg)
+![The microphone's menu: As spoken, Engineering with a tick, Debug and Signature](images/menu.jpg)
 
 **As spoken** keeps your words.
 
@@ -78,7 +78,7 @@ You say: "so the login page is broken on phones, no wait, on tablets, I press si
 
 </details>
 
-**Signature** follows your own description of how you write, from the plugin's settings.
+**Signature** is your own. Choosing it opens a box where you write how you want your words written.
 
 <details><summary>Example, with the description "Short and friendly, no greeting."</summary>
 
@@ -95,7 +95,7 @@ If you correct yourself halfway, a rewrite keeps only what you settled on. It st
 | Engine | Needs | Your voice |
 |---|---|---|
 | Built in | nothing to install | stays on your Mac |
-| Whisper | a 1.6 GB download (right-click the microphone), with [Homebrew](https://brew.sh) | stays on your Mac |
+| Whisper | a 1.6 GB download, which starts when you choose it, with [Homebrew](https://brew.sh) | stays on your Mac |
 | Groq | a key from [console.groq.com](https://console.groq.com/keys) | is sent to Groq |
 
 Built in is best on macOS 26 or later, where it listens in the first three languages of your Mac. Older versions use Apple's earlier recognizer, in one language. Whisper is better when you mix languages.
@@ -111,7 +111,6 @@ In Mako, under Settings > Plugins > Dictation:
 - **Speech engine**: one of the three above.
 - **Shortcut**: Shift+Command+Space, Control+Option+D, Control+Shift+Space, or off.
 - **Model**: which model rewrites your words. Auto uses Sonnet.
-- **Signature**: how you write, in your own words.
 - **Groq API key**: only for Groq. The command **Dictation: check the Groq key** tells you if it works.
 
 ## Install
@@ -132,7 +131,7 @@ Update and remove it in Mako, under Settings > Plugins. Its helper follows by it
 ## Good to know
 
 - Needs a Mac with macOS 13 or later, Mako 0.32.3 or later, and [Node](https://nodejs.org). The styles that rewrite also need [Claude Code](https://claude.com/claude-code), signed in.
-- macOS asks for the microphone the first time you record. To have it type into the message by itself, right-click the microphone and choose **Let it type into the message**. Without that it copies your words, and you press Command+V.
+- macOS asks for the microphone the first time you record. The first time your words are ready, it asks for Accessibility, which lets Dictation type them into the message. Without that it copies your words, and you press Command+V.
 - A recording is deleted once it's written down. The words aren't kept.
 - What you said is sent to the model you picked, on your own account, only when a style rewrites it.
 - The microphone and the shortcut are only there while a chat is open in Mako, and not on its other pages. That includes the page where you start a new chat, so send a first message there by typing. A plugin can't add to Mako's own message box, so a small app shows the microphone over the window.

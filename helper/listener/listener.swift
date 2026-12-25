@@ -184,18 +184,35 @@ final class Spot {
         }
         return nil
     }
-    private var beat = 0, window: NSRect?
+    /// Where the row of buttons in Mako's message box has room, from the window's right and bottom, until the user drags the icon somewhere else.
+    /// Mako saves its widths, but not whether the right panel is open, so there's always room left for it: without it the icon is further left, in the same row.
+    static func row(in width: Double, looks: [String: Any]) -> [Double] {
+        func size(_ name: String, _ usual: Double) -> Double { (looks[name] as? Double).flatMap { $0 > 0 ? $0 : nil } ?? usual }
+        let scale = size("ui_scale", 100) / 100, sidebar = size("sidebar_width", 272), panel = size("details_width", 320)
+        let details = width < sidebar + panel + 400 ? 0 : panel // a narrow window has no room for both
+        let chat = width - sidebar - details, side = max(0, (chat - size("chat_max_width", 900)) / 2)
+        let compact = looks["compact_chat"] as? Bool == true
+        return [details + side + (compact ? 165 : 210) * scale, (compact ? 44 : 69.5) * scale]
+    }
+    static func looks() -> [String: Any] {
+        guard arguments.count > 1, let data = FileManager.default.contents(atPath: URL(fileURLWithPath: arguments[1]).appendingPathComponent("../../../gui.json").standardizedFileURL.path) else { return [:] }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+    }
+    private var beat = 0, window: NSRect?, row = [530, 69.5]
     var chat = false, look: () -> Void = {} // whether a chat is open in Mako, and asking for that
     private func follow() {
         beat += 1
         if beat % 36 == 0 { look() }
-        if beat % 6 == 0 || panel.isVisible == false && beat % 3 == 0 { window = Spot.mako() }
+        if beat % 6 == 0 || panel.isVisible == false && beat % 3 == 0 {
+            window = Spot.mako()
+            if let window { row = Spot.row(in: window.width, looks: Spot.looks()) }
+        }
         guard let window, chat || icon.look != .microphone else { if panel.isVisible { panel.orderOut(nil) }; return }
         icon.level = level()
         icon.step()
         if icon.dragging { return }
         // Kept from the right and the bottom, where the message box is, and it grows to the left.
-        let kept = UserDefaults.standard.array(forKey: "place") as? [Double] ?? [64, 24], size = icon.wanted
+        let kept = UserDefaults.standard.array(forKey: "place") as? [Double] ?? row, size = icon.wanted
         let x = min(max(window.maxX - kept[0] - size.width, window.minX + 4), window.maxX - size.width - 4), y = min(max(window.minY + kept[1], window.minY + 4), window.maxY - size.height - 4)
         let frame = NSRect(origin: NSPoint(x: x, y: y), size: size)
         if panel.frame != frame { panel.setFrame(frame, display: true) }
@@ -241,13 +258,97 @@ final class Keys {
     }
 }
 
+// MARK: - The signature
+
+/// Where the user writes how they want their words written. It opens from the menu, and closes with Save or Cancel.
+final class SignatureBox: NSObject, NSWindowDelegate {
+    final class Words: NSTextView {
+        var example = ""
+        override func draw(_ dirty: NSRect) {
+            super.draw(dirty)
+            guard string.isEmpty else { return }
+            let room = bounds.insetBy(dx: textContainerInset.width + 5, dy: textContainerInset.height)
+            (example as NSString).draw(with: room, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: [.font: font!, .foregroundColor: NSColor.placeholderTextColor])
+        }
+        override func didChangeText() { super.didChangeText(); needsDisplay = true }
+        override func cancelOperation(_: Any?) { window?.close() }
+    }
+    private(set) var window: NSWindow?
+    private var words: Words!, save: (String) -> Void = { _ in }, before: NSRunningApplication?
+
+    func open(_ own: String, example: String, save: @escaping (String) -> Void) {
+        self.save = save
+        if window == nil {
+            before = NSWorkspace.shared.frontmostApplication
+            window = make()
+            window!.center()
+        }
+        words.string = own
+        words.example = example
+        SignatureBox.editKeys()
+        NSApp.activate(ignoringOtherApps: true)
+        window!.makeKeyAndOrderFront(nil)
+        window!.makeFirstResponder(words)
+    }
+    private func make() -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 230), styleMask: [.titled, .closable], backing: .buffered, defer: true)
+        window.title = "Signature"
+        window.isReleasedWhenClosed = false
+        window.level = .floating
+        window.delegate = self
+        let label = NSTextField(labelWithString: "Your writing style.")
+        label.textColor = .secondaryLabelColor
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 380, height: 120))
+        words = Words(frame: scroll.bounds)
+        words.isRichText = false
+        words.allowsUndo = true
+        words.font = .systemFont(ofSize: 13)
+        words.textContainerInset = NSSize(width: 4, height: 7)
+        words.autoresizingMask = .width
+        words.setAccessibilityLabel("Signature")
+        scroll.documentView = words
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+        let cancel = NSButton(title: "Cancel", target: window, action: #selector(NSWindow.close)), done = NSButton(title: "Save", target: self, action: #selector(saved))
+        done.keyEquivalent = "\r"
+        let buttons = NSStackView(views: [cancel, done]), all = NSView()
+        for view in [label, scroll, buttons] { view.translatesAutoresizingMaskIntoConstraints = false; all.addSubview(view) }
+        NSLayoutConstraint.activate([
+            label.topAnchor.constraint(equalTo: all.topAnchor, constant: 16), label.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
+            scroll.topAnchor.constraint(equalTo: label.bottomAnchor, constant: 10), scroll.leadingAnchor.constraint(equalTo: all.leadingAnchor, constant: 20), scroll.trailingAnchor.constraint(equalTo: all.trailingAnchor, constant: -20),
+            buttons.topAnchor.constraint(equalTo: scroll.bottomAnchor, constant: 16), buttons.trailingAnchor.constraint(equalTo: scroll.trailingAnchor), buttons.bottomAnchor.constraint(equalTo: all.bottomAnchor, constant: -16),
+        ])
+        window.contentView = all
+        return window
+    }
+    @objc func saved() {
+        save(words.string.trimmingCharacters(in: .whitespacesAndNewlines))
+        window?.close()
+    }
+    func windowWillClose(_: Notification) {
+        window = nil
+        before?.activate(options: [])
+    }
+    /// An app without a menu bar has no Command+V and the like of its own.
+    private static func editKeys() {
+        guard NSApp.mainMenu == nil else { return }
+        let edit = NSMenu(title: "Edit"), item = NSMenuItem()
+        for (title, action, key) in [("Undo", "undo:", "z"), ("Redo", "redo:", "Z"), ("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")] {
+            edit.addItem(withTitle: title, action: Selector(action), keyEquivalent: key)
+        }
+        item.submenu = edit
+        NSApp.mainMenu = NSMenu()
+        NSApp.mainMenu!.addItem(item)
+    }
+}
+
 // MARK: - Dictation
 
 final class Dictation: NSObject, NSApplicationDelegate {
     enum Phase { case idle, asking, recording, writing }
     let spot = Spot(), keys = Keys()
     var line: Line!
-    var phase = Phase.idle, recorder: AVAudioRecorder?, shortcut: String?, pressedAt = Date.distantPast, limit: Timer?, style = "as-spoken", whisper = ""
+    var phase = Phase.idle, recorder: AVAudioRecorder?, shortcut: String?, pressedAt = Date.distantPast, limit: Timer?, style = "as-spoken", signature = "", example = ""
 
     func applicationDidFinishLaunching(_: Notification) {
         guard arguments.count > 1, let line = Line(arguments[1], hear: { [weak self] in self?.told($0) }) else { return NSApp.terminate(nil) }
@@ -279,15 +380,26 @@ final class Dictation: NSObject, NSApplicationDelegate {
             item.state = on ? .on : .off
             menu.addItem(item)
         }
-        for (title, id) in Dictation.styles { add(title, #selector(pick), id, on: id == style) }
-        if whisper == "missing" || !AXIsProcessTrusted() { menu.addItem(.separator()) }
-        if whisper == "missing" { add("Download Whisper (1.6 GB)", #selector(download)) }
-        if !AXIsProcessTrusted() { add("Let it type into the message", #selector(allowPaste)) }
+        for (title, id) in Dictation.styles {
+            if id == "signature" { menu.addItem(.separator()) }
+            add(title, #selector(pick), id, on: id == style)
+        }
         return menu
     }
-    @objc func pick(_ item: NSMenuItem) { line.say(["at": "style", "style": item.representedObject as? String ?? ""]) }
-    @objc func download() { line.say(["at": "download"]) }
-    @objc func allowPaste() { _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary) }
+    @objc func pick(_ item: NSMenuItem) {
+        guard let id = item.representedObject as? String else { return }
+        guard id == "signature" else { return line.say(["at": "style", "style": id]) }
+        box.open(signature, example: example) { [weak self] own in self?.line.say(["at": "style", "style": id, "signature": own]) }
+    }
+    let box = SignatureBox()
+
+    /// macOS asks the user, once for each version of this app, because it forgets the answer when the app changes.
+    func askToPaste() {
+        let made = (try? FileManager.default.attributesOfItem(atPath: Bundle.main.executablePath ?? ""))?[.modificationDate] as? Date ?? .distantPast
+        guard UserDefaults.standard.object(forKey: "asked") as? Date != made else { return }
+        UserDefaults.standard.set(made, forKey: "asked")
+        _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+    }
 
     func press() { phase == .recording ? stop() : phase == .idle ? start() : () }
 
@@ -315,7 +427,7 @@ final class Dictation: NSObject, NSApplicationDelegate {
         let text = said["text"] as? String ?? ""
         switch said["do"] as? String {
         case "keys": shortcut = said["shortcut"] as? String; takeKeys()
-        case "state": style = said["style"] as? String ?? style; whisper = said["whisper"] as? String ?? ""
+        case "state": style = said["style"] as? String ?? style; signature = said["signature"] as? String ?? ""; example = said["example"] as? String ?? ""
         case "page": spot.chat = said["chat"] as? Bool ?? true; takeKeys()
         case "press": press()
         case "cancel": cancel()
@@ -394,6 +506,7 @@ final class Dictation: NSObject, NSApplicationDelegate {
             if !testing {
                 board.clearContents()
                 board.setString(text, forType: .string)
+                if !AXIsProcessTrusted() { askToPaste() }
             }
             spot.show(.words(note.isEmpty ? "Copied. Press ⌘V" : "Copied, press ⌘V. \(note)"), for: note.isEmpty ? 4 : 7)
             return line.say(["at": "copied"])

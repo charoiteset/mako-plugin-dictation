@@ -28,7 +28,7 @@ const find = (program) => process.env.PATH.split(":").map((folder) => path.join(
 const tidy = (text) => text.replaceAll("[BLANK_AUDIO]", "").replace(/\s*\n\s*/g, " ").trim();
 
 fs.mkdirSync(DATA, { recursive: true });
-let { style = "as-spoken" } = json(KEPT);
+let { style = "as-spoken", signature = "" } = json(KEPT);
 let app = null, opened = 0, downloading = false;
 
 // --- The app ---
@@ -40,17 +40,18 @@ function openApp() {
   run("open", ["-g", "-n", APP, "--args", SOCKET]).catch((e) => console.error(new Date().toISOString(), "The app didn't open:", e.message));
 }
 const say = (text) => tell({ do: "say", text });
-const tellState = () => tell({ do: "state", style, whisper: settings().engine !== "Whisper" ? "" : downloading ? "downloading" : hasWhisper() ? "ready" : "missing" });
+const prompt = (name) => fs.readFileSync(path.join(here, "../prompts", `${name}.md`), "utf8").trim();
+const tellState = () => tell({ do: "state", style, signature, example: prompt("signature") });
 let hearing = null; // waits for the app's own recognizer
 const HEARD = {
   recorded: ({ file }) => write(file),
   heard: (answer) => hearing?.(answer),
-  download,
   look,
   style(said) {
     if (!STYLES.includes(said.style)) return;
     style = said.style;
-    fs.writeFileSync(KEPT, JSON.stringify({ style }), { mode: 0o600 });
+    signature = said.signature ?? signature;
+    fs.writeFileSync(KEPT, JSON.stringify({ style, signature }), { mode: 0o600 });
     tellState();
   },
 };
@@ -112,7 +113,10 @@ async function builtIn(file) {
 }
 
 async function whisper(file) {
-  if (!hasWhisper()) throw new Error("Right-click the microphone to download Whisper");
+  if (!hasWhisper()) {
+    download();
+    throw new Error("Whisper isn't here yet");
+  }
   return (await run(find("whisper-cli"), ["-m", MODEL, "-l", "auto", "-nt", "-np", "--suppress-nst", "-f", file], { timeout: 300000, maxBuffer: 4 << 20 })).stdout;
 }
 
@@ -146,7 +150,7 @@ Always:
 - Reply with the rewritten text alone, with no preamble, quotes or tags.`;
 
 async function rewrite(said) {
-  const yours = style === "signature" && settings().signature?.trim(), how = yours || fs.readFileSync(path.join(here, "../prompts", `${style}.md`), "utf8");
+  const how = style === "signature" && signature || prompt(style);
   const model = picked(SETTINGS, "model", { agent: "claude", id: "sonnet", efforts: ["low"] });
   const text = (await askModel(model, RULES.replace("{style}", () => how), `<dictation>\n${said}\n</dictation>`, 90000)).trim();
   if (!text) throw new Error("the answer was empty");
@@ -161,10 +165,10 @@ async function write(file) {
     try {
       said = await { Whisper: whisper, Groq: groq }[engine]?.(file) ?? await builtIn(file);
     } catch (e) {
-      if (engine !== "Groq") throw e;
+      if (engine === "Built in") throw e;
       console.error(new Date().toISOString(), e.message);
       said = await builtIn(file); // so the words aren't lost
-      note = "Groq failed, so this Mac wrote it";
+      note = engine === "Groq" ? "Groq failed, so this Mac wrote it" : "Whisper isn't ready, so macOS wrote it";
     }
     let text = tidy(said);
     if (!text) throw new Error("No words were heard");
@@ -183,9 +187,8 @@ async function write(file) {
 }
 
 async function download() {
-  if (downloading || hasWhisper()) return tellState();
+  if (downloading || hasWhisper()) return;
   downloading = true;
-  tellState();
   say("Downloading Whisper");
   const part = `${MODEL}.part`;
   try {
@@ -215,7 +218,6 @@ async function download() {
     say(e.message);
   } finally {
     downloading = false;
-    tellState();
     fs.rmSync(part, { force: true });
   }
 }
@@ -227,7 +229,7 @@ function check() {
   const { shortcut, engine } = settings();
   if (settled === (settled = `${shortcut}|${engine}`)) return;
   tell({ do: "keys", shortcut });
-  tellState();
+  if (engine === "Whisper") download(); // choosing it is asking for it
 }
 setInterval(check, 1500);
 check();
