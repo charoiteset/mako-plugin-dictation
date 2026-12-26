@@ -198,14 +198,34 @@ final class Spot {
         guard arguments.count > 1, let data = FileManager.default.contents(atPath: URL(fileURLWithPath: arguments[1]).appendingPathComponent("../../../gui.json").standardizedFileURL.path) else { return [:] }
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
     }
+    /// A Mako that keeps a place free for the icon writes where it is, as its panels open and close, and null while there's no message box.
+    struct Place: Decodable {
+        struct Slot: Decodable { let right, bottom, window: Double }
+        let pid: pid_t, slot: Slot?
+    }
+    static func place() -> Place? {
+        guard arguments.count > 1, let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              let data = FileManager.default.contents(atPath: URL(fileURLWithPath: arguments[1]).appendingPathComponent("../../../run/mic-slot.json").standardizedFileURL.path),
+              let place = try? JSONDecoder().decode(Place.self, from: data), place.pid == pid else { return nil } // left by a Mako that's gone
+        return place
+    }
     private var beat = 0, window: NSRect?, row = [530, 69.5]
-    var chat = false, look: () -> Void = {} // whether a chat is open in Mako, and asking for that
+    var asked = false, look: () -> Void = {} // whether a chat is open in Mako, and asking for that
+    private var told: Bool? // the same, from a Mako that says where the message box is
+    var chat: Bool { told ?? asked }
+    var changed: () -> Void = {}
     private func follow() {
         beat += 1
         if beat % 36 == 0 { look() }
         if beat % 6 == 0 || panel.isVisible == false && beat % 3 == 0 {
             window = Spot.mako()
-            if let window { row = Spot.row(in: window.width, looks: Spot.looks()) }
+        }
+        if beat % 3 == 0, let window {
+            let place = Spot.place(), before = chat
+            told = place.map { $0.slot != nil }
+            // Another window of Mako's has a width of its own, and only the main one says where its message box is.
+            if let slot = place?.slot, abs(slot.window - window.width) < 2 { row = [slot.right, slot.bottom + 1] } else { row = Spot.row(in: window.width, looks: Spot.looks()) }
+            if chat != before { changed() }
         }
         guard let window, chat || icon.look != .microphone else { if panel.isVisible { panel.orderOut(nil) }; return }
         icon.level = level()
@@ -358,6 +378,7 @@ final class Dictation: NSObject, NSApplicationDelegate {
             NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.look(); self?.takeKeys() }
         }
         spot.look = { [weak self] in self?.look() }
+        spot.changed = { [weak self] in self?.takeKeys() }
         clicks = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp) { [weak self] _ in DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self?.look() } }
         spot.icon.pressed = { [weak self] in self?.press() }
         spot.icon.menuFor = { [weak self] in self?.menu() ?? NSMenu() }
@@ -428,7 +449,7 @@ final class Dictation: NSObject, NSApplicationDelegate {
         switch said["do"] as? String {
         case "keys": shortcut = said["shortcut"] as? String; takeKeys()
         case "state": style = said["style"] as? String ?? style; signature = said["signature"] as? String ?? ""; example = said["example"] as? String ?? ""
-        case "page": spot.chat = said["chat"] as? Bool ?? true; takeKeys()
+        case "page": spot.asked = said["chat"] as? Bool ?? true; takeKeys()
         case "press": press()
         case "cancel": cancel()
         case "hear": hear(URL(fileURLWithPath: said["file"] as? String ?? ""))
