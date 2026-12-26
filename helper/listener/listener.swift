@@ -146,6 +146,19 @@ final class Icon: NSView {
     override func menu(for _: NSEvent) -> NSMenu? { menuFor() }
 }
 
+/// Holds the icon back in a Mako that just opened, until its place is known and still, so it doesn't show in one spot and slide to another.
+struct Arrival {
+    private var pid: pid_t?, opened = 0.0, target: NSRect?, still = 0.0, done = false
+    /// A Mako that doesn't say where its message box is gets the worked-out place after two seconds.
+    mutating func ready(pid now: pid_t, told: Bool, target place: NSRect, at time: Double) -> Bool {
+        if pid != now { self = Arrival(); pid = now; opened = time }
+        if done { return true }
+        if target != place { target = place; still = time }
+        done = time - still >= 0.3 && (told || time - opened >= 2)
+        return done
+    }
+}
+
 /// Keeps the icon on Mako's window, and only while Mako is in front. It never takes the keyboard.
 final class Spot {
     let icon = Icon(frame: NSRect(x: 0, y: 0, width: 28, height: 28))
@@ -209,7 +222,7 @@ final class Spot {
               let place = try? JSONDecoder().decode(Place.self, from: data), place.pid == pid else { return nil } // left by a Mako that's gone
         return place
     }
-    private var beat = 0, window: NSRect?, row = [530, 69.5]
+    private var beat = 0, window: NSRect?, row = [530, 69.5], arrival = Arrival()
     var asked = false, look: () -> Void = {} // whether a chat is open in Mako, and asking for that
     private var told: Bool? // the same, from a Mako that says where the message box is
     var chat: Bool { told ?? asked }
@@ -235,6 +248,8 @@ final class Spot {
         let kept = UserDefaults.standard.array(forKey: "place") as? [Double] ?? row, size = icon.wanted
         let x = min(max(window.maxX - kept[0] - size.width, window.minX + 4), window.maxX - size.width - 4), y = min(max(window.minY + kept[1], window.minY + 4), window.maxY - size.height - 4)
         let frame = NSRect(origin: NSPoint(x: x, y: y), size: size)
+        if !panel.isVisible, let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+           !arrival.ready(pid: pid, told: told != nil, target: frame, at: ProcessInfo.processInfo.systemUptime) { return }
         if panel.frame != frame { panel.setFrame(frame, display: true) }
         if !panel.isVisible { panel.orderFrontRegardless() }
     }
