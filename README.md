@@ -17,7 +17,7 @@ While you talk it turns into a thin line that follows your voice. Then it says W
 - **Click it** to start, and again to stop.
 - **Or use the shortcut**, Shift+Command+Space. Hold it, talk and let go, or press it once to start and again to stop.
 - **Escape** cancels, and nothing is written.
-- **Drag it** to move it. It starts in the message box's row of buttons, further left while Mako's right panel is closed, and stays where you put it.
+- **Drag it** to move it. It starts in the message box's row of buttons, and stays where you put it. A Mako that says where the message box is has it right beside the buttons, in New session too. In others it's further left while the right panel is closed.
 - **Right-click it** to pick one of the four styles. The one in use has a tick.
 
 If it can't type into the message, it says "Copied. Press ⌘V" and you paste the words yourself. When it does type them, it gives back whatever you had copied before.
