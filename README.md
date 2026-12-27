@@ -15,6 +15,7 @@ While you talk it turns into a thin line that follows your voice. Then it says W
 ![The microphone, the line that follows your voice, and Writing](images/icon.jpg)
 
 - **Click it** to start, and again to stop.
+- **Or use the fn key.** Hold it, talk and let go, or press it twice to start and twice again to stop.
 - **Or use the shortcut**, Shift+Command+Space. Hold it, talk and let go, or press it once to start and again to stop.
 - **Escape** cancels, and nothing is written.
 - **Drag it** to move it. It starts in the message box's row of buttons, and stays where you put it. A Mako that says where the message box is has it right beside the buttons, in New session too. In others it's further left while the right panel is closed.
@@ -110,6 +111,7 @@ In Mako, under Settings > Plugins > Dictation:
 
 - **Speech engine**: one of the three above.
 - **Shortcut**: Shift+Command+Space, Control+Option+D, Control+Shift+Space, or off.
+- **fn key**: on or off.
 - **Model**: which model rewrites your words. Empty uses the agent Mako starts with. Or type the name of any model you have in Mako.
 - **Groq API key**: only for Groq. The command **Dictation: check the Groq key** tells you if it works.
 
@@ -135,6 +137,7 @@ Update and remove it in Mako, under Settings > Plugins. Its helper follows by it
 - A recording is deleted once it's written down. The words aren't kept.
 - What you said is sent to the model you picked, on your own account, only when a style rewrites it.
 - The microphone and the shortcut are only there while a chat is open in Mako, and not on its other pages. That includes the page where you start a new chat, so send a first message there by typing. A plugin can't add to Mako's own message box, so a small app shows the microphone over the window.
+- While a chat is open in Mako, fn only dictates. What macOS does with it, such as changing the language, is off for that time and comes back when you go to another app or page, or remove the plugin. Together with another key, like fn+delete, it works as always. The very first time you dictate with fn, macOS may still do its own thing as well.
 - One recording can be up to 10 minutes long.
 - If a rewrite fails, you get your words as spoken, so nothing you said is lost.
 - The small app that records comes ready-made. Its source is in [`helper/listener`](helper/listener), and `make-app.sh` there makes it again.

@@ -22,7 +22,7 @@ const MODEL_SUM = "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2b
 const STYLES = ["as-spoken", "engineering", "debug", "signature"];
 
 const json = (file) => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return {}; } };
-const settings = () => ({ shortcut: "Shift+Command+Space", engine: "Built in", ...json(SETTINGS) }); // Mako leaves out what the user hasn't changed
+const settings = () => ({ shortcut: "Shift+Command+Space", fn: true, engine: "Built in", ...json(SETTINGS) }); // Mako leaves out what the user hasn't changed
 const turnedOff = () => json(path.join(MAKO, "plugin-data/grants.json")).dictation?.disabled === true;
 const find = (program) => process.env.PATH.split(":").map((folder) => path.join(folder, program)).find((file) => fs.existsSync(file));
 const tidy = (text) => text.replaceAll("[BLANK_AUDIO]", "").replace(/\s*\n\s*/g, " ").trim();
@@ -89,7 +89,8 @@ net.createServer((socket) => {
     app = null;
     hearing?.({ error: "Dictation's app stopped." });
   });
-  tell({ do: "keys", shortcut: settings().shortcut });
+  const { shortcut, fn } = settings();
+  tell({ do: "keys", shortcut, fn });
   tellState();
 }).listen(SOCKET, () => fs.chmodSync(SOCKET, 0o600));
 
@@ -226,9 +227,9 @@ let settled = "";
 function check() {
   if (turnedOff()) return app?.destroy();
   openApp();
-  const { shortcut, engine } = settings();
-  if (settled === (settled = `${shortcut}|${engine}`)) return;
-  tell({ do: "keys", shortcut });
+  const { shortcut, fn, engine } = settings();
+  if (settled === (settled = `${shortcut}|${fn}|${engine}`)) return;
+  tell({ do: "keys", shortcut, fn });
   if (engine === "Whisper") download(); // choosing it is asking for it
 }
 setInterval(check, 1500);

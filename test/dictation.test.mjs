@@ -147,9 +147,11 @@ describe("dictation", { concurrency: 4 }, () => {
   });
   test("the shortcut follows the settings, and turning the plugin off closes the app", async () => {
     const h = await start();
-    assert.deepEqual(h.told[0], { do: "keys", shortcut: "Shift+Command+Space" });
+    assert.deepEqual(h.told[0], { do: "keys", shortcut: "Shift+Command+Space", fn: true });
     h.set({ shortcut: "Control+Option+D" });
     await until(() => h.told.some((t) => t.shortcut === "Control+Option+D"));
+    h.set({ fn: false });
+    await until(() => h.told.some((t) => t.do === "keys" && t.fn === false));
     fs.writeFileSync(path.join(h.mako, "plugin-data/grants.json"), JSON.stringify({ dictation: { disabled: true } }));
     await until(() => h.socket.destroyed);
     fs.rmSync(path.join(h.home, "opened"), { force: true });
@@ -162,6 +164,51 @@ describe("dictation", { concurrency: 4 }, () => {
     assert.equal(await h.page(open("abc")), true);
     assert.equal(await h.page(open("")), false);
     assert.equal(await h.page("not an answer"), true, "Mako doesn't say, so it stays");
+  });
+
+  test("fn dictates while it's held or after two presses, and macOS gets its own use of it back", () => {
+    const work = fs.mkdtempSync("/tmp/md-fn-");
+    ends.push(() => fs.rmSync(work, { recursive: true, force: true }));
+    const source = fs.readFileSync(path.join(plugin, "helper/listener/listener.swift"), "utf8");
+    const part = source.slice(source.indexOf("// MARK: - The fn key"), source.indexOf("/// Looks at fn while"));
+    assert.match(part, /struct FnKey[^]*struct FnAction/);
+    fs.writeFileSync(path.join(work, "main.swift"), `import Foundation
+${part}
+// d: fn down, u: up, x: fn with another key, o: another key alone. Each lasts so many milliseconds, looked at 60 times a second.
+func play(_ steps: [(String, Double)]) -> String {
+    var key = FnKey(), time = 100.0, acts: [String] = []
+    for (what, ms) in steps + [("u", 20)] {
+        let end = time + ms / 1000
+        repeat { if let act = key.see(fn: what == "d" || what == "x", other: what == "x" || what == "o", at: time) { acts.append("\\(act)") }; time += 1.0 / 60 } while time < end
+    }
+    return acts.joined(separator: " ")
+}
+func check(_ name: String, _ got: String, _ want: String) { if got != want { print("\\(name): \\(got), not \\(want)"); exit(1) } }
+check("a tap", play([("d", 80), ("u", 500)]), "")
+check("two presses", play([("d", 80), ("u", 120), ("d", 400)]), "toggle")
+check("two presses twice", play([("d", 80), ("u", 120), ("d", 80), ("u", 2000), ("d", 80), ("u", 120), ("d", 80)]), "toggle toggle")
+check("three presses", play([("d", 80), ("u", 100), ("d", 80), ("u", 100), ("d", 80)]), "toggle")
+check("two taps apart", play([("d", 80), ("u", 600), ("d", 80)]), "")
+check("a hold", play([("d", 3000)]), "hold release")
+check("a tap after a hold", play([("d", 800), ("u", 100), ("d", 80)]), "hold release")
+check("a stray key in a hold", play([("d", 500), ("x", 100), ("d", 500)]), "hold release")
+check("fn+delete", play([("d", 80), ("x", 80), ("d", 600)]), "")
+check("fn+delete twice", play([("d", 50), ("x", 50), ("d", 30), ("u", 100), ("d", 50), ("x", 50)]), "")
+check("a key between two taps", play([("d", 80), ("o", 50), ("u", 50), ("d", 80)]), "")
+check("command before fn", play([("o", 100), ("x", 600)]), "")
+var now: Int32 = 1
+let name = "md-fn-test-\\(getpid())", kept = UserDefaults(suiteName: name)!
+let action = FnAction(get: { now }, set: { now = $0 }, kept: kept)
+action.putBack(); check("nothing to put back", "\\(now)", "1")
+action.putOff(); action.putOff(); check("put off", "\\(now)", "0")
+action.putBack(); check("put back", "\\(now)", "1")
+action.putOff(); now = 2; action.putBack(); check("one chosen since", "\\(now)", "2")
+now = 0; action.putOff(); action.putBack(); check("the user's own nothing", "\\(now)", "0")
+kept.removePersistentDomain(forName: name)
+print("ok")
+`);
+    execFileSync("swiftc", ["-swift-version", "5", path.join(work, "main.swift"), "-o", path.join(work, "fn")], { stdio: "pipe" });
+    assert.equal(execFileSync(path.join(work, "fn"), { encoding: "utf8" }).trim(), "ok");
   });
 
   test("it has no panel", () => assert.doesNotMatch(fs.readFileSync(path.join(plugin, "plugin.toml"), "utf8"), /contributes\.block/));

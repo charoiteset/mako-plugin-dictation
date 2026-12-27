@@ -293,6 +293,92 @@ final class Keys {
     }
 }
 
+// MARK: - The fn key
+
+/// What presses of fn mean: held, it dictates for as long as it is, and pressed twice, until it's pressed twice again.
+struct FnKey {
+    enum Act { case toggle, hold, release }
+    static let holdAfter = 0.25, tapGap = 0.35
+    private(set) var down = false
+    private var spent = false, held = false, since = 0.0, tapped: Double? // spent: this press has had its meaning, or goes with another key
+
+    /// Whether fn and any other key are down, now and then on from the last time.
+    mutating func see(fn: Bool, other: Bool, at time: Double) -> Act? {
+        if fn, !down {
+            let twice = !other && tapped.map { time - $0 <= FnKey.tapGap } == true
+            self = FnKey(down: true, spent: twice || other, since: time)
+            return twice ? .toggle : nil
+        }
+        if !fn, down {
+            let was = self
+            self = FnKey()
+            if was.held { return .release }
+            if !was.spent, !other, time - was.since < FnKey.holdAfter { tapped = time }
+            return nil
+        }
+        if other { // fn+delete and the like. Words being said aren't lost to a stray key.
+            tapped = nil
+            spent = down
+        } else if down, !spent, !held, time - since >= FnKey.holdAfter {
+            held = true
+            return .hold
+        }
+        return nil
+    }
+}
+
+/// What macOS does when fn is pressed, such as changing the language. It asks no app first, so that is put off while fn dictates.
+/// What it was is kept until it's put back, so after a crash that happens the next time this app opens.
+struct FnAction {
+    var get: () -> Int32, set: (Int32) -> Void, kept = UserDefaults.standard
+    static let nothing: Int32 = 0
+
+    func putOff() {
+        let was = get()
+        guard was != FnAction.nothing else { return } // the user's own choice, or put off already
+        kept.set(Int(was), forKey: "fn-action")
+        kept.synchronize()
+        set(FnAction.nothing)
+    }
+    func putBack() {
+        guard let was = kept.object(forKey: "fn-action") as? Int else { return }
+        if get() == FnAction.nothing { set(Int32(was)) } // one chosen since is left as it is
+        kept.removeObject(forKey: "fn-action")
+    }
+    /// This Mac's, with the calls System Settings makes, which work at once.
+    static let system: FnAction? = {
+        guard let carbon = dlopen("/System/Library/Frameworks/Carbon.framework/Carbon", RTLD_NOW),
+              let get = dlsym(carbon, "TISGetFnUsageType"), let set = dlsym(carbon, "TISUpdateFnUsageType") else { return nil }
+        return FnAction(get: unsafeBitCast(get, to: (@convention(c) () -> Int32).self), set: unsafeBitCast(set, to: (@convention(c) (Int32) -> Void).self))
+    }()
+}
+
+/// Looks at fn while it's wanted. Being told of keys needs a permission, and looking whether one is down doesn't. Which other key is down is neither kept nor passed on.
+final class FnWatch {
+    var act: (FnKey.Act) -> Void = { _ in }
+    private var key = FnKey(), timer: Timer?
+    var wanted = false {
+        didSet {
+            settle()
+            guard wanted, timer == nil else { return }
+            key = FnKey()
+            timer = Timer(timeInterval: 1 / 60, repeats: true) { [weak self] _ in self?.look() }
+            RunLoop.main.add(timer!, forMode: .common)
+        }
+    }
+    /// macOS keeps its own use of fn until fn was seen here once, so it's never lost on a Mac where this can't see the key.
+    private func settle() { wanted && UserDefaults.standard.bool(forKey: "fn-seen") ? FnAction.system?.putOff() : FnAction.system?.putBack() }
+    private func look() {
+        guard wanted || key.down else { timer?.invalidate(); timer = nil; return } // a press is followed to its end, in another app too
+        func isDown(_ code: Int) -> Bool { CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(code)) }
+        let other = (0 ..< 128).contains { $0 != kVK_Function && $0 != kVK_CapsLock && isDown($0) }
+        // Arrows and F keys count as fn too in these flags, but they are other keys that are down.
+        guard let what = key.see(fn: NSEvent.modifierFlags.contains(.function), other: other, at: ProcessInfo.processInfo.systemUptime) else { return }
+        if !UserDefaults.standard.bool(forKey: "fn-seen") { UserDefaults.standard.set(true, forKey: "fn-seen"); settle() }
+        act(what)
+    }
+}
+
 // MARK: - The signature
 
 /// Where the user writes how they want their words written. It opens from the menu, and closes with Save or Cancel.
@@ -381,13 +467,20 @@ final class SignatureBox: NSObject, NSWindowDelegate {
 
 final class Dictation: NSObject, NSApplicationDelegate {
     enum Phase { case idle, asking, recording, writing }
-    let spot = Spot(), keys = Keys()
+    let spot = Spot(), keys = Keys(), fn = FnWatch()
+    var fnOn = false, count = 0, held: Int? // the recording that fn is held for
     var line: Line!
     var phase = Phase.idle, recorder: AVAudioRecorder?, shortcut: String?, pressedAt = Date.distantPast, limit: Timer?, style = "as-spoken", signature = "", example = ""
 
     func applicationDidFinishLaunching(_: Notification) {
         guard arguments.count > 1, let line = Line(arguments[1], hear: { [weak self] in self?.told($0) }) else { return NSApp.terminate(nil) }
         self.line = line
+        if !testing { FnAction.system?.putBack() } // left off by a crash
+        signal(SIGTERM, SIG_IGN)
+        ending = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        ending?.setEventHandler { NSApp.terminate(nil) }
+        ending?.resume()
+        fn.act = { [weak self] in self?.fnDid($0) }
         keys.pressed = { [weak self] id, down in self?.key(id, down) }
         for name in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.didDeactivateApplicationNotification] {
             NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.look(); self?.takeKeys() }
@@ -404,6 +497,9 @@ final class Dictation: NSObject, NSApplicationDelegate {
         }
         line.say(["at": "open"])
     }
+
+    private var ending: DispatchSourceSignal?
+    func applicationWillTerminate(_: Notification) { if !testing { FnAction.system?.putBack() } }
 
     // A right click on the icon.
     static let styles = [("As spoken", "as-spoken"), ("Engineering", "engineering"), ("Debug", "debug"), ("Signature", "signature")]
@@ -447,6 +543,7 @@ final class Dictation: NSObject, NSApplicationDelegate {
     }
 
     func takeKeys() {
+        if !testing { fn.wanted = fnOn && makoInFront() && (spot.chat || phase != .idle) }
         keys.hold(1, makoInFront() && (spot.chat || phase != .idle) ? shortcut.flatMap { Keys.shortcuts[$0] } : nil)
         keys.hold(2, makoInFront() && phase == .recording ? (UInt32(kVK_Escape), 0) : nil)
     }
@@ -459,10 +556,20 @@ final class Dictation: NSObject, NSApplicationDelegate {
         } else if phase == .recording, Date().timeIntervalSince(pressedAt) > 0.6 { stop() }
     }
 
+    func fnDid(_ what: FnKey.Act) {
+        switch what {
+        case .toggle: press()
+        case .hold: if phase == .idle { start(); held = count }
+        case .release:
+            if held == count, phase == .asking || phase == .recording { stop() }
+            held = nil
+        }
+    }
+
     func told(_ said: [String: Any]) {
         let text = said["text"] as? String ?? ""
         switch said["do"] as? String {
-        case "keys": shortcut = said["shortcut"] as? String; takeKeys()
+        case "keys": shortcut = said["shortcut"] as? String; fnOn = said["fn"] as? Bool ?? false; takeKeys()
         case "state": style = said["style"] as? String ?? style; signature = said["signature"] as? String ?? ""; example = said["example"] as? String ?? ""
         case "page": spot.asked = said["chat"] as? Bool ?? true; takeKeys()
         case "press": press()
@@ -476,6 +583,7 @@ final class Dictation: NSObject, NSApplicationDelegate {
 
     func start() {
         phase = .asking
+        count += 1
         if testing { return begin() }
         AVCaptureDevice.requestAccess(for: .audio) { allowed in
             DispatchQueue.main.async {
