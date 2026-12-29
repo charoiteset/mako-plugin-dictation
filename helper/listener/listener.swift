@@ -1,4 +1,4 @@
-// The part of Dictation that has to be a Mac app: the microphone icon over Mako's message box, recording, the shortcut, and pasting.
+// The part of Dictation that has to be a Mac app: the microphone icon over Mako's message box, recording, the shortcut, the wake phrase, and pasting.
 // server.mjs opens it and they talk over a local socket, a line of JSON at a time. It quits when the socket closes.
 //   Dictation <socket> [recording.wav]   With a recording it "hears" that instead of the microphone, shows nothing and pastes nothing, for the tests.
 import AVFoundation
@@ -17,6 +17,13 @@ func makoInFront() -> Bool {
     return checked!.ours
 }
 var checked: (pid: pid_t, ours: Bool)?
+
+/// The same Mako, in front or not.
+func makoOpen() -> NSRunningApplication? {
+    NSWorkspace.shared.runningApplications.first {
+        ($0.executableURL?.lastPathComponent == "mako-gui" || MAKO.contains($0.bundleIdentifier ?? "")) && isOurs($0.processIdentifier, socket: arguments.count > 1 ? arguments[1] : "")
+    }
+}
 
 /// Whether that Mako keeps its things in the folder our socket is in: <folder>/plugin-data/dictation/s.
 func isOurs(_ pid: pid_t, socket: String) -> Bool {
@@ -252,11 +259,16 @@ final class Spot {
            !arrival.ready(pid: pid, told: told != nil, target: frame, at: ProcessInfo.processInfo.systemUptime) { return }
         if panel.frame != frame { panel.setFrame(frame, display: true) }
         if !panel.isVisible { panel.orderFrontRegardless() }
+        if let seconds = lasts { lasts = nil; goBack(after: seconds) }
     }
+    private var lasts: Double?
+    /// The seconds count from when the user can see it: with the wake phrase they may be in another app.
     func show(_ look: Icon.Look, for seconds: Double? = nil) {
         back?.cancel()
         icon.look = look
-        guard let seconds else { return }
+        lasts = seconds
+    }
+    private func goBack(after seconds: Double) {
         let later = DispatchWorkItem { [weak self] in self?.icon.look = .microphone }
         back = later
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: later)
@@ -379,6 +391,73 @@ final class FnWatch {
     }
 }
 
+// MARK: - The wake phrase
+
+/// The program that waits for the user's phrase and records what follows it, wake.swift. It comes with the app, and needs macOS 26.
+/// It has the microphone open, so it only runs while the user has turned it on and Mako is open.
+final class Wake {
+    struct Word: Equatable { let phrase: String, pluggedIn: Bool }
+    var told: (String, String) -> Void = { _, _ in }
+    private(set) var word: Word?
+    private var program: Process?, input: FileHandle?
+
+    func listen(for new: Word?) {
+        guard new != word else { return }
+        word = new
+        stop()
+        start()
+    }
+    func tell(_ command: String) { try? input?.write(contentsOf: Data("\(command)\n".utf8)) }
+    /// It exits when its input ends, also when this app does.
+    func stop() {
+        program = nil
+        try? input?.close()
+        input = nil
+    }
+    private func start() {
+        guard let word else { return }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("dictation-wake-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let program = Process(), to = Pipe(), from = Pipe()
+        program.executableURL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/wake")
+        program.arguments = [folder.path, word.phrase] + (word.pluggedIn ? ["--plugged-in"] : []) + (testing ? ["--file", arguments[2]] : [])
+        (program.standardInput, program.standardOutput) = (to, from)
+        var rest = Data()
+        from.fileHandleForReading.readabilityHandler = { [weak self, weak program] handle in
+            let more = handle.availableData
+            if more.isEmpty { handle.readabilityHandler = nil }
+            DispatchQueue.main.async {
+                rest.append(more)
+                while let end = rest.firstIndex(of: 10) {
+                    let line = String(decoding: rest[rest.startIndex ..< end], as: UTF8.self)
+                    rest = Data(rest[(end + 1)...])
+                    guard let self, let program, self.program === program else { continue }
+                    let parts = line.split(separator: " ", maxSplits: 1).map(String.init)
+                    self.told(parts[0], parts.count > 1 ? parts[1] : "")
+                }
+            }
+        }
+        program.terminationHandler = { [weak self] program in
+            try? FileManager.default.removeItem(at: folder)
+            DispatchQueue.main.async {
+                guard let self, self.program === program else { return }
+                self.stop()
+                self.told("over", "")
+                if !testing { DispatchQueue.main.asyncAfter(deadline: .now() + 30) { if self.program == nil { self.start() } } }
+            }
+        }
+        do { try program.run() } catch { return told("error", error.localizedDescription) }
+        (self.program, input) = (program, to.fileHandleForWriting)
+    }
+    /// What a crash left behind.
+    static func tidy() {
+        let folder = FileManager.default.temporaryDirectory
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] where name.hasPrefix("dictation-wake-") {
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+        }
+    }
+}
+
 // MARK: - The signature
 
 /// Where the user writes how they want their words written. It opens from the menu, and closes with Save or Cancel.
@@ -467,7 +546,8 @@ final class SignatureBox: NSObject, NSWindowDelegate {
 
 final class Dictation: NSObject, NSApplicationDelegate {
     enum Phase { case idle, asking, recording, writing }
-    let spot = Spot(), keys = Keys(), fn = FnWatch()
+    let spot = Spot(), keys = Keys(), fn = FnWatch(), wake = Wake()
+    var phrase: Wake.Word?, woken: URL?, wokenLevel = 0.0, saved: (() -> Void)?, wrong = "" // woken: the recording that the phrase began
     var fnOn = false, count = 0, held: Int? // the recording that fn is held for
     var line: Line!
     var phase = Phase.idle, recorder: AVAudioRecorder?, shortcut: String?, pressedAt = Date.distantPast, limit: Timer?, style = "as-spoken", signature = "", example = ""
@@ -481,6 +561,11 @@ final class Dictation: NSObject, NSApplicationDelegate {
         ending?.setEventHandler { NSApp.terminate(nil) }
         ending?.resume()
         fn.act = { [weak self] in self?.fnDid($0) }
+        if !testing { Wake.tidy() }
+        wake.told = { [weak self] in self?.wakeTold($0, $1) }
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.followWake() }
+        }
         keys.pressed = { [weak self] id, down in self?.key(id, down) }
         for name in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.didDeactivateApplicationNotification] {
             NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.look(); self?.takeKeys() }
@@ -491,6 +576,7 @@ final class Dictation: NSObject, NSApplicationDelegate {
         spot.icon.pressed = { [weak self] in self?.press() }
         spot.icon.menuFor = { [weak self] in self?.menu() ?? NSMenu() }
         spot.level = { [weak self] in
+            if let self, self.woken != nil { return self.wokenLevel }
             guard let recorder = self?.recorder else { return 0 }
             recorder.updateMeters()
             return max(0, min(1, (Double(recorder.averagePower(forChannel: 0)) + 50) / 42))
@@ -499,7 +585,7 @@ final class Dictation: NSObject, NSApplicationDelegate {
     }
 
     private var ending: DispatchSourceSignal?
-    func applicationWillTerminate(_: Notification) { if !testing { FnAction.system?.putBack() } }
+    func applicationWillTerminate(_: Notification) { wake.stop(); if !testing { FnAction.system?.putBack() } }
 
     // A right click on the icon.
     static let styles = [("As spoken", "as-spoken"), ("Engineering", "engineering"), ("Debug", "debug"), ("Signature", "signature")]
@@ -569,19 +655,93 @@ final class Dictation: NSObject, NSApplicationDelegate {
     func told(_ said: [String: Any]) {
         let text = said["text"] as? String ?? ""
         switch said["do"] as? String {
-        case "keys": shortcut = said["shortcut"] as? String; fnOn = said["fn"] as? Bool ?? false; takeKeys()
+        case "keys":
+            shortcut = said["shortcut"] as? String; fnOn = said["fn"] as? Bool ?? false; takeKeys()
+            phrase = (said["phrase"] as? String).map { Wake.Word(phrase: $0, pluggedIn: said["pluggedIn"] as? Bool ?? false) }
+            wrong = ""
+            followWake()
         case "state": style = said["style"] as? String ?? style; signature = said["signature"] as? String ?? ""; example = said["example"] as? String ?? ""
         case "page": spot.asked = said["chat"] as? Bool ?? true; takeKeys()
         case "press": press()
         case "cancel": cancel()
         case "hear": hear(URL(fileURLWithPath: said["file"] as? String ?? ""))
-        case "write": phase = .idle; write(text, note: said["note"] as? String ?? "")
+        case "take": take()
+        case "drop": drop(); if !text.isEmpty { spot.show(.words(text), for: 6) }
+        case "finish": finishWoken(for: said["session"] as? String ?? "")
+        case "done": if woken != nil { endWoken { try? FileManager.default.removeItem(at: $0) } }
+        case "sent":
+            phase = .idle
+            text.isEmpty ? spot.show(.microphone) : spot.show(.words(text), for: 6)
+            line.say(["at": "idle"])
+        case "write": phase = .idle; write(text, note: said["note"] as? String ?? "", copy: said["copy"] as? Bool ?? false)
         case "say": if phase != .recording { phase = .idle; spot.show(.words(text), for: 6) }
         default: break
         }
     }
 
+    // What follows the wake phrase. The helper knows which chat is open, and when what was said is a whole sentence.
+    func followWake() {
+        guard phrase != nil, testing || makoOpen() != nil else { if woken != nil { cancel() }; return wake.listen(for: nil) }
+        if phrase == wake.word { return }
+        if testing { return wake.listen(for: phrase) }
+        AVCaptureDevice.requestAccess(for: .audio) { allowed in
+            DispatchQueue.main.async {
+                if self.woken != nil { self.cancel() }
+                allowed ? self.wake.listen(for: self.phrase) : self.spot.show(.words("Allow the microphone in System Settings, Privacy & Security"), for: 6)
+            }
+        }
+    }
+    func wakeTold(_ what: String, _ rest: String) {
+        switch what {
+        case "heard":
+            guard phase == .idle, woken == nil, saved == nil else { return wake.tell("stop") }
+            (phase, woken, wokenLevel) = (.asking, URL(fileURLWithPath: rest), 0)
+            line.say(["at": "woken", "pid": Int(makoOpen()?.processIdentifier ?? 0)])
+        case "level": wokenLevel = Double(rest) ?? 0
+        case "pause": woken != nil ? line.say(["at": "paused", "file": rest]) : ()
+        case "more": line.say(["at": "more"])
+        case "quiet": line.say(["at": "rested"])
+        case "end": line.say(["at": "ended", "sure": rest.isEmpty])
+        case "saved": let then = saved; saved = nil; then?()
+        case "error":
+            if wrong != rest { wrong = rest; spot.show(.words("The wake phrase is off: \(rest)"), for: 8) }
+        case "over": // it stopped by itself
+            saved = nil
+            if woken != nil { woken = nil; phase = .idle; spot.show(.microphone); line.say(["at": "idle"]) }
+        default: break
+        }
+    }
+    private func take() {
+        guard woken != nil, phase == .asking else { return }
+        phase = .recording
+        wake.tell("take")
+        takeKeys()
+        spot.show(.voice)
+        line.say(["at": "recording"])
+    }
+    private func drop() {
+        guard woken != nil else { return }
+        endWoken { try? FileManager.default.removeItem(at: $0) }
+        phase = .idle
+        spot.show(.microphone)
+    }
+    /// Has the helper write down all of it, for a chat, or for the message box when that's empty.
+    private func finishWoken(for session: String) {
+        guard woken != nil else { return }
+        endWoken { [weak self] file in self?.line.say(["at": "recorded", "file": file.path, "session": session]) }
+    }
+    private func endWoken(_ then: @escaping (URL) -> Void) {
+        guard let file = woken else { return }
+        woken = nil
+        phase = .writing
+        keys.hold(2, nil)
+        spot.show(.words("Writing"))
+        saved = { then(file) }
+        wake.tell("stop")
+    }
+
     func start() {
+        guard woken == nil else { return }
         phase = .asking
         count += 1
         if testing { return begin() }
@@ -602,7 +762,8 @@ final class Dictation: NSObject, NSApplicationDelegate {
             let sound: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16000, AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false]
             guard let recorder = try? AVAudioRecorder(url: file, settings: sound), recorder.prepareToRecord() else { return failed("The microphone doesn't work") }
             recorder.isMeteringEnabled = true
-            guard recorder.record() else { return failed("The microphone doesn't work") }
+            wake.tell("pause") // or it would hear the phrase in a dictation
+            guard recorder.record() else { wake.tell("resume"); return failed("The microphone doesn't work") }
             self.recorder = recorder
         }
         phase = .recording
@@ -614,6 +775,7 @@ final class Dictation: NSObject, NSApplicationDelegate {
     var fake: URL?
 
     func stop() {
+        if woken != nil { return phase == .recording ? finishWoken(for: "") : () } // ended by hand, so it isn't sent
         if phase == .asking { phase = .idle; return line.say(["at": "idle"]) }
         guard phase == .recording, let file = recorder?.url ?? fake else { return }
         let seconds = recorder?.currentTime ?? 1
@@ -624,6 +786,10 @@ final class Dictation: NSObject, NSApplicationDelegate {
         line.say(["at": "recorded", "file": file.path])
     }
     func cancel() {
+        if woken != nil {
+            drop()
+            return line.say(["at": "idle"])
+        }
         guard phase == .recording else { return }
         if let file = recorder?.url ?? fake { end(); try? FileManager.default.removeItem(at: file) }
         phase = .idle
@@ -633,6 +799,7 @@ final class Dictation: NSObject, NSApplicationDelegate {
     private func end() {
         recorder?.stop()
         recorder = nil
+        wake.tell("resume")
         fake = nil
         limit?.invalidate()
         keys.hold(2, nil)
@@ -644,9 +811,9 @@ final class Dictation: NSObject, NSApplicationDelegate {
     }
 
     /// Puts the words where the cursor is in Mako. Without permission to paste, they're on the clipboard.
-    func write(_ text: String, note: String) {
+    func write(_ text: String, note: String, copy: Bool = false) {
         let board = NSPasteboard.general
-        guard AXIsProcessTrusted(), makoInFront(), !testing else {
+        guard AXIsProcessTrusted(), makoInFront(), !testing, !copy else {
             if !testing {
                 board.clearContents()
                 board.setString(text, forType: .string)

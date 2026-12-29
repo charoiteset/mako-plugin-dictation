@@ -1,5 +1,5 @@
 id = "dictation"
-version = "1.7.0"
+version = "1.8.0"
 publisher = "charoiteset"
 api = 2
 entry = "main.js"
@@ -16,6 +16,10 @@ title = "Dictation: check the Groq key"
 [contributes.settings]
 shortcut = { type = "select", label = "Shortcut", description = "Works while Mako is in front. Hold it to talk, or press it once to start and once to stop. Escape cancels.", default = "Shift+Command+Space", options = ["Shift+Command+Space", "Control+Option+D", "Control+Shift+Space", "Off"] }
 fn = { type = "boolean", label = "fn key", description = "Hold fn to talk, or press it twice to start and twice to stop. While a chat is open in Mako, fn does nothing else.", default = true }
+wake = { type = "boolean", label = "Wake phrase", description = "Say your phrase and what you want, from any app. When you stop talking it's sent as your own message. While this is on and Mako is open, the microphone is on, with macOS's orange dot. Only the last seconds are kept, on this Mac. Needs macOS 26.", default = false }
+wake_phrase = { type = "string", label = "Phrase to listen for", description = "Any words you like, such as Hey Mako, Hello Captain or Hey bro. Two words or more work best.", default = "Hey Mako" }
+wake_plugged_in = { type = "boolean", label = "Wake phrase only while plugged in", description = "Saves the battery: the microphone is off while the Mac runs on it.", default = false }
+wake_pick = { type = "boolean", label = "Pick the chat by what you say", description = "Sends it to the chat it's about, first of all in the space you're in, or starts a new one there if none fits. A model compares your words with your chats' names, which takes a few seconds. Off, it always goes to the chat you have open.", default = true }
 engine = { type = "select", label = "Speech engine", description = "Built in is free, with nothing to install. Whisper is better for mixing languages, and choosing it downloads it (1.6 GB). Groq needs a key, and sends your voice online.", default = "Built in", options = ["Built in", "Whisper", "Groq"] }
 groq_key = { type = "secret", label = "Groq API key", description = "Only for Groq. Get one at console.groq.com/keys." }
 model = { type = "string", label = "Model", description = "Rewrites what you said in the style you picked. Empty uses the agent Mako starts with. Or type the name of any model you have in Mako, like Sonnet 5.6." }

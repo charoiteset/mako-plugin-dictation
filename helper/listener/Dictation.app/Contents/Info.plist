@@ -8,6 +8,6 @@
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
-  <key>NSMicrophoneUsageDescription</key><string>Dictation listens while you dictate a message in Mako. The recording is deleted once it is written down.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Dictation listens while you dictate a message in Mako, and for your wake phrase if you turn that on. A recording is deleted once it is written down.</string>
   <key>NSSpeechRecognitionUsageDescription</key><string>Dictation writes down what you say, on this Mac.</string>
 </dict></plist>

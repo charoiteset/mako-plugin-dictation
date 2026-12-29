@@ -7,4 +7,4 @@ cmp -s "$from/Contents/_CodeSignature/CodeResources" "$app/Contents/_CodeSignatu
 rm -rf "$app"
 mkdir -p "$(dirname "$app")"
 cp -R "$from" "$app"
-chmod +x "$app/Contents/MacOS/Dictation" "$app/Contents/Helpers/apple-speech"
+chmod +x "$app/Contents/MacOS/Dictation" "$app/Contents/Helpers/apple-speech" "$app/Contents/Helpers/wake"

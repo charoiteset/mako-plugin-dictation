@@ -3,7 +3,12 @@
 <plist version="1.0">
 <dict>
 	<key>files</key>
-	<dict/>
+	<dict>
+		<key>Resources/listening.m4a</key>
+		<data>
+		1qHjqznYv7VF8QSIsIxD0FGzTiA=
+		</data>
+	</dict>
 	<key>files2</key>
 	<dict>
 		<key>Helpers/apple-speech</key>
@@ -14,6 +19,22 @@
 			</data>
 			<key>requirement</key>
 			<string>cdhash H"9a1530ae85c71ef6cafff61801da4cfa0498f743" or cdhash H"2bef0f66d8188a9f1525dccaeff7798a1a58f7b9"</string>
+		</dict>
+		<key>Helpers/wake</key>
+		<dict>
+			<key>cdhash</key>
+			<data>
+			U6vuKxzUzcA4hvWCW5Iq3oSS3GM=
+			</data>
+			<key>requirement</key>
+			<string>cdhash H"53abee2b1cd4cdc03886f5825b922ade8492dc63" or cdhash H"6c621fbbc27ab5389f73773a1ccd98c0f8a7d259"</string>
+		</dict>
+		<key>Resources/listening.m4a</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			Nqc/S0ph53re+PAR+FOa65VH85KZH95m/7onbXGZ0pQ=
+			</data>
 		</dict>
 	</dict>
 	<key>rules</key>
